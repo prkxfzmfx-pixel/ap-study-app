@@ -140,11 +140,11 @@ for (const t of ['home', 'cal', 'summary', 'practice', 'settings']) {
 }
 console.log('OK 全タブ描画');
 
-// 3) カウントダウン（既定 2026-10-28）
+// 3) カウントダウン（既定 2027-02-06 = 令和8年度後期 科目A開始）
 const d = api.daysUntilExam();
 assert(typeof d === 'number', 'カウントダウンが数値');
-assert.strictEqual(api.store.examDate, '2026-10-28', '既定試験日');
-console.log('OK カウントダウン: 既定 2026-10-28 / あと ' + d + '日');
+assert.strictEqual(api.store.examDate, '2027-02-06', '既定試験日');
+console.log('OK カウントダウン: 既定 2027-02-06 / あと ' + d + '日');
 
 // 3b) 試験日変更: input（iOSでchangeが来ない場合）だけでも保存され、ホームに反映される
 api.go('settings');
@@ -155,9 +155,30 @@ api.go('home');
 assert(elements.main.innerHTML.includes('2099-01-02'), 'ホームに新しい試験日が表示される');
 api.setExamDate('', true);
 assert.strictEqual(api.store.examDate, '2099-01-02', '空値（ピッカーのクリア）では上書きしない');
+// 過去の日付（月日だけ変えて年が去年/今年のまま）は翌年以降の同月日に直す
+const ty = Number(api.todayISO().slice(0, 4));
+const past = api.addDays(api.todayISO(), -30);
+api.setExamDate(past);
+assert(api.store.examDate > api.todayISO(), '過去日は未来日に補正される: ' + api.store.examDate);
+assert.strictEqual(api.store.examDate.slice(5), past.slice(5), '補正後も月日は維持');
+assert(api.daysUntilExam() > 0, '補正後はカウントダウン表示');
+api.go('home');
+assert(!elements.main.innerHTML.includes('お疲れさま'), '補正後のホームは「お疲れさま」にならない');
+api.setExamDate('0002-02-06', true);
+assert.notStrictEqual(api.store.examDate, '0002-02-06', '年の入力途中値は無視');
+api.setExamDate((ty - 1) + '-02-29');   // うるう日→存在しない年は2/28
+assert(/^\d{4}-02-2[89]$/.test(api.store.examDate), 'うるう日の補正: ' + api.store.examDate);
 api.resetExam();
-assert.strictEqual(api.store.examDate, '2026-10-28', '既定に戻せる');
-console.log('OK 試験日変更（input保存→ホーム反映）');
+assert.strictEqual(api.store.examDate, '2027-02-06', '既定に戻せる');
+// 旧既定（前期 2026-10-28 のまま未変更）は新既定へ移行。利用者が変えた日付・名前は保持
+assert.strictEqual(api.migrate({ examDate: '2026-10-28', examName: '応用情報 前期(科目A)', logs: [] }).examDate, '2027-02-06', '旧既定→新既定');
+assert.strictEqual(api.migrate({ examDate: '2026-10-28', examName: '自分の試験', logs: [] }).examDate, '2026-10-28', '利用者設定は保持');
+// 過去日が保存済みのホームは「次の試験日に更新」ボタンを出し、押すと既定へ
+api.store.examDate = '2026-02-01'; api.go('home');
+assert(elements.main.innerHTML.includes('次の試験日'), '過去日のホームに更新ボタン');
+api.resetExam(); api.go('home');
+assert(elements.main.innerHTML.includes('試験まであと'), '更新後はカウントダウン');
+console.log('OK 試験日変更（input保存→ホーム反映・過去日補正・旧既定移行）');
 
 // 4) 手動ログ追加 → グラフ系列に反映
 api.startAdd(api.todayISO());

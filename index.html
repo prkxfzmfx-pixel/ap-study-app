@@ -344,8 +344,11 @@ const RESOLVE_STREAK = 2;  // 弱点を復習で連続この回数正解する�
 
 /* ============ 永続化 ============ */
 const LS_KEY = 'apstudy.v1';
-const DEFAULT_EXAM_DATE = '2026-10-28';           // 令和8年度 前期試験 科目A 実施開始日（CBT）
-const DEFAULT_EXAM_NAME = '応用情報 前期(科目A)';
+// 既定の試験日 = 令和8年度 後期試験 科目A 実施開始日（CBT、IPA「申込受付期間及び試験実施期間」2026-09-17更新版）。
+// 旧既定（前期 2026-10-28）は経過済みのため、旧既定のまま未変更の利用者は migrate() で新既定へ移す。
+const DEFAULT_EXAM_DATE = '2027-02-06';
+const DEFAULT_EXAM_NAME = '応用情報 後期(科目A)';
+const OLD_DEFAULT_EXAM = { date: '2026-10-28', name: '応用情報 前期(科目A)' };
 
 function defaultStore() {
   return { version: 3, examDate: DEFAULT_EXAM_DATE, examName: DEFAULT_EXAM_NAME, logs: [], mastery: {}, qmemo: {}, session: null };
@@ -363,6 +366,7 @@ function migrate(s) {
   if (!s || typeof s !== 'object') s = defaultStore();
   if (!s.examDate) s.examDate = DEFAULT_EXAM_DATE;
   if (!s.examName) s.examName = DEFAULT_EXAM_NAME;
+  if (s.examDate === OLD_DEFAULT_EXAM.date && s.examName === OLD_DEFAULT_EXAM.name) { s.examDate = DEFAULT_EXAM_DATE; s.examName = DEFAULT_EXAM_NAME; }
   if (!Array.isArray(s.logs)) s.logs = [];
   if (!s.mastery || typeof s.mastery !== 'object') s.mastery = {};
   if (!s.qmemo || typeof s.qmemo !== 'object') s.qmemo = {};
@@ -541,15 +545,17 @@ function viewHome() {
       <div class="big">今日が試験日</div>
       <div class="exam">${esc(store.examName)}</div><div class="date">がんばって！</div></div>`;
   } else {
-    hero = `<div class="hero passed"><div class="lbl">試験日</div>
+    // 試験日が過去: 次の試験日へワンタップで更新できるボタンを出す（既定日が未来の場合）
+    const canNext = daysBetween(todayISO(), DEFAULT_EXAM_DATE) > 0;
+    hero = `<div class="hero passed"><div class="lbl">試験日（${esc(store.examDate)}）は過ぎています</div>
       <div class="big">お疲れさま</div>
       <div class="exam">${esc(store.examName)} は ${-dleft}日前</div>
-      <div class="date">設定から次の試験日に更新できます</div></div>`;
+      ${canNext ? `<button class="primary" style="margin-top:10px" onclick="resetExam()">次の試験日（${DEFAULT_EXAM_DATE}）に更新</button>` : '<div class="date">設定から次の試験日に更新できます</div>'}</div>`;
   }
   const am = partAgg('am'), pm = partAgg('pm');
   const kpi = `<div class="kpirow">
     <div class="kpi streak"><div class="v">🔥${currentStreak()}<small>日</small></div><div class="l">連続学習</div></div>
-    <div class="kpi"><div class="v">${weekCount()}<small>日</small></div><div class="l">今週の学習</div></div>
+    <div class="kpi"><div class="v">${weekCount()}<small>日</small></div><div class="l">直近7日の学習</div></div>
     <div class="kpi"><div class="v">${logDates().length}<small>日</small></div><div class="l">通算学習日</div></div>
   </div>`;
   const accLine = `<div class="statgrid" style="margin-bottom:12px">
@@ -919,7 +925,8 @@ function viewSettings() {
   <div class="card">
     <div class="settings-row"><label>試験日</label><input type="date" value="${store.examDate}" oninput="setExamDate(this.value, true)" onchange="setExamDate(this.value)" style="flex:1"></div>
     <div class="settings-row"><label>試験名</label><input value="${esc(store.examName)}" onchange="setExamName(this.value)" style="flex:1"></div>
-    <div class="muted-note">現在: 試験まであと <b class="num">${dleft > 0 ? dleft + '日' : dleft === 0 ? '本日' : (-dleft) + '日前'}</b></div>
+    <div class="muted-note">現在: 試験まであと <b class="num" id="examLeft">${examLeftText(dleft)}</b></div>
+    <div class="muted-note">過去の日付を選ぶと、同じ月日の翌年以降の日付に自動で直します。</div>
     <button class="ghost" style="margin-top:6px" onclick="resetExam()">既定（${DEFAULT_EXAM_DATE}）に戻す</button>
   </div>
   <h2>統計</h2>
@@ -946,11 +953,20 @@ function viewSettings() {
 }
 // iOSの日付ピッカーは change が発火しない／遅れることがあるため input でも保存する。
 // input 時（quiet）は再描画しない（描画で入力欄が作り直されるとピッカーが閉じるため）。ホームは表示時に store を読む。
+// 過去の日付（月日だけ変えて年が今年のまま等）は、翌年以降の同じ月日に直す。直したら true を返す。
 function setExamDate(v, quiet) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return;
-  if (store.examDate !== v) { store.examDate = v; save(); }
-  if (!quiet) render();
+  if (Number(v.slice(0, 4)) < 2000) return;          // 年を1桁ずつ入力中の途中値（0002-…等）は無視
+  const today = todayISO();
+  let fixed = v;
+  while (fixed < today) fixed = `${Number(fixed.slice(0, 4)) + 1}${fixed.slice(4)}`;
+  if (fixed.endsWith('-02-29') && isoToDate(fixed).getMonth() !== 1) fixed = fixed.slice(0, 5) + '02-28';  // うるう日の補正
+  if (store.examDate !== fixed) { store.examDate = fixed; save(); }
+  const el = typeof document !== 'undefined' && document.getElementById && document.getElementById('examLeft');
+  if (el) el.textContent = examLeftText(daysUntilExam());
+  if (!quiet) { render(); if (fixed !== v) toast(`過去の日付のため ${fixed} にしました`); }
 }
+function examLeftText(d) { return d > 0 ? d + '日' : d === 0 ? '本日' : (-d) + '日前'; }
 function setExamName(v) { store.examName = (v || '').trim() || DEFAULT_EXAM_NAME; save(); render(); }
 function resetExam() { store.examDate = DEFAULT_EXAM_DATE; store.examName = DEFAULT_EXAM_NAME; save(); render(); toast('既定の試験日に戻しました'); }
 function resetProgress() { if (!confirm('演習の習熟（正解／弱点）・メモ・中断セッションを消去します。学習ログは残ります。よろしいですか？')) return; store.mastery = {}; store.qmemo = {}; store.session = null; state.practice = null; save(); render(); toast('習熟データをリセットしました'); }
