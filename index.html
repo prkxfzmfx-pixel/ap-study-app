@@ -917,7 +917,7 @@ function viewSettings() {
   return `<h1>設定</h1>
   <h2>試験日</h2>
   <div class="card">
-    <div class="settings-row"><label>試験日</label><input type="date" value="${store.examDate}" onchange="setExamDate(this.value)" style="flex:1"></div>
+    <div class="settings-row"><label>試験日</label><input type="date" value="${store.examDate}" oninput="setExamDate(this.value, true)" onchange="setExamDate(this.value)" style="flex:1"></div>
     <div class="settings-row"><label>試験名</label><input value="${esc(store.examName)}" onchange="setExamName(this.value)" style="flex:1"></div>
     <div class="muted-note">現在: 試験まであと <b class="num">${dleft > 0 ? dleft + '日' : dleft === 0 ? '本日' : (-dleft) + '日前'}</b></div>
     <button class="ghost" style="margin-top:6px" onclick="resetExam()">既定（${DEFAULT_EXAM_DATE}）に戻す</button>
@@ -944,7 +944,13 @@ function viewSettings() {
   </div>
   <div class="muted-note" style="text-align:center;padding:10px">応用情報 学習記録 · v1<br>${esc(BANK_META.source || '')}<br>問題・正解はIPA公開の過去問題／解答例に基づきます（出典明記を条件にIPAが再利用を許諾）。<b>解説はAI生成で誤りを含む可能性があります。</b></div>`;
 }
-function setExamDate(v) { if (v) { store.examDate = v; save(); render(); } }
+// iOSの日付ピッカーは change が発火しない／遅れることがあるため input でも保存する。
+// input 時（quiet）は再描画しない（描画で入力欄が作り直されるとピッカーが閉じるため）。ホームは表示時に store を読む。
+function setExamDate(v, quiet) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return;
+  if (store.examDate !== v) { store.examDate = v; save(); }
+  if (!quiet) render();
+}
 function setExamName(v) { store.examName = (v || '').trim() || DEFAULT_EXAM_NAME; save(); render(); }
 function resetExam() { store.examDate = DEFAULT_EXAM_DATE; store.examName = DEFAULT_EXAM_NAME; save(); render(); toast('既定の試験日に戻しました'); }
 function resetProgress() { if (!confirm('演習の習熟（正解／弱点）・メモ・中断セッションを消去します。学習ログは残ります。よろしいですか？')) return; store.mastery = {}; store.qmemo = {}; store.session = null; state.practice = null; save(); render(); toast('習熟データをリセットしました'); }

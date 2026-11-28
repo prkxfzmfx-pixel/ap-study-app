@@ -146,6 +146,19 @@ assert(typeof d === 'number', 'カウントダウンが数値');
 assert.strictEqual(api.store.examDate, '2026-10-28', '既定試験日');
 console.log('OK カウントダウン: 既定 2026-10-28 / あと ' + d + '日');
 
+// 3b) 試験日変更: input（iOSでchangeが来ない場合）だけでも保存され、ホームに反映される
+api.go('settings');
+api.setExamDate('2099-01-02', true);
+assert.strictEqual(api.store.examDate, '2099-01-02', 'input(quiet)でも試験日が保存される');
+assert.strictEqual(JSON.parse(localStorage.getItem(api._ls)).examDate, '2099-01-02', 'localStorageにも保存される');
+api.go('home');
+assert(elements.main.innerHTML.includes('2099-01-02'), 'ホームに新しい試験日が表示される');
+api.setExamDate('', true);
+assert.strictEqual(api.store.examDate, '2099-01-02', '空値（ピッカーのクリア）では上書きしない');
+api.resetExam();
+assert.strictEqual(api.store.examDate, '2026-10-28', '既定に戻せる');
+console.log('OK 試験日変更（input保存→ホーム反映）');
+
 // 4) 手動ログ追加 → グラフ系列に反映
 api.startAdd(api.todayISO());
 api.formSet('part', 'am'); api.formSet('total', '10'); api.formSet('correct', '7');
@@ -431,5 +444,5 @@ console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesIma
   assert(pinFailed, '誤ったコードは復号失敗（AES-GCM認証エラー）');
   console.log('OK かんたん設定コード（復号往復・誤コード検出）');
 
-  console.log('\n=== 全23項目 PASS ===');
+  console.log('\n=== 全24項目 PASS ===');
 })().catch(e => { console.error(e); process.exit(1); });
