@@ -77,9 +77,9 @@ main {
   flex: 1 1 0;
   min-height: 0;
   width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 0 12px 24px;
+  /* 本文幅は --cw（既定640px）。max-width で中央寄せするとスクロールバーが本文の右端（画面の中ほど）に出るため、
+     main 自体は全幅にして左右パディングで本文を中央に置く（スマホ幅では従来どおり左右12px） */
+  padding: 0 max(var(--pad, 12px), calc((100% - var(--cw, 640px)) / 2 + var(--pad, 12px))) 24px;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
@@ -226,7 +226,18 @@ table.cal td .marks { display: flex; gap: 3px; justify-content: center; margin-t
 /* PC・タブレット横（幅900px以上）の演習画面: 横幅を広げ、左=問題文・図／右=選択肢・解説の2列。
    左列は画面内に収まる高さで固定（はみ出す分だけ左列内でスクロール）、図は画面の高さに収まるよう縮小。iPhone幅では従来の1列のまま */
 @media (min-width: 900px) {
-  main.wide { max-width: 1320px; padding: 0 24px 24px; }
+  main.wide { --cw: 1320px; --pad: 24px; }
+  main.mid { --cw: 1120px; --pad: 24px; padding-bottom: 8px; }
+  /* 演習トップ・設定: 2列（スマホ幅では .cols2 はただの縦並び） */
+  main .cols2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 28px; align-items: start; }
+  main .cols2 > div > h2:first-child { margin-top: 4px; }
+  main.mid .datagrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  main.mid .datagrid button { margin-top: 0; }
+  main.mid .datagrid .hint { grid-column: 1 / -1; }
+  main.mid .foot-sp { display: none; }
+  /* 年度別サマリ: 回の行を横に並べる（幅に応じて2〜3列） */
+  main.wide .exgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 0 28px; }
+  main.wide .exgrid .exrow { border-top: none; border-bottom: 1px solid var(--grid); padding-top: 8px; padding-bottom: 8px; }
   main.wide .qgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; align-items: start; }
   main.wide .qleft { position: sticky; top: 0; max-height: calc(var(--appH, 800px) - 150px); overflow-y: auto; padding-right: 6px; }
   main.wide .qleft .qtext { font-size: 17px; }
@@ -312,6 +323,8 @@ table.cal td .marks { display: flex; gap: 3px; justify-content: center; margin-t
 .settings-row label { font-size: 13px; color: var(--ink-2); min-width: 4.5em; }
 .muted-note { font-size: 12px; color: var(--muted); line-height: 1.7; margin-top: 6px; }
 .backup button { width: 100%; margin-top: 8px; }
+.foot-pc { display: none; }   /* 設定の注記: スマホはページ末尾(foot-sp)、PC幅は左列の下(foot-pc) */
+@media (min-width: 900px) { main.mid .foot-pc { display: block; } }
 .backup .addrow { display: flex; gap: 8px; margin: 8px 0; }
 .backup .addrow button { width: auto; flex-shrink: 0; margin-top: 0; }
 .backup .addrow input { min-width: 0; }
@@ -535,7 +548,9 @@ function render() {
   else if (state.tab === 'practice') html = viewPractice();
   else if (state.tab === 'settings') html = viewSettings();
   main.innerHTML = html;
-  main.className = (state.tab === 'practice' && state.practice && BANK.length) ? 'wide' : '';   // PC幅で演習を2列表示（CSS @media）
+  // PC幅（CSS @media 900px〜）での本文幅: 問題画面・年度別=wide、演習トップ・設定=mid（2列）、その他=従来幅
+  main.className = (state.tab === 'practice' && state.practice && BANK.length) || state.tab === 'summary' ? 'wide'
+    : (state.tab === 'practice' || state.tab === 'settings') ? 'mid' : '';
   const nav = document.getElementById('nav');
   nav.innerHTML = TABS.map(t =>
     `<button class="${state.tab === t.id ? 'active' : ''}" onclick="go('${t.id}')">
@@ -675,7 +690,7 @@ function viewSummary() {
     <div class="kpi"><div class="v" style="color:var(--danger)">${weak}<small>問</small></div><div class="l">弱点</div></div>
   </div>`;
   const body = BANK.length
-    ? `<h2>年度別サマリ</h2><div class="card">${examSummaryHtml(true)}</div>
+    ? `<h2>年度別サマリ</h2><div class="card exgrid">${examSummaryHtml(true)}</div>
        <div class="hint">弱点がある回をタップすると、その回の弱点だけを復習できます（緑=正解／赤=弱点、収録数に対する割合）。各回の「未回答問題を実施」ボタンで、まだ解いていない問題だけを出題できます。<br>${esc(BANK_META.source || '')}</div>`
     : `<div class="card"><div class="empty">問題データが読み込めませんでした。<br>オンラインで開き直してください。</div></div>`;
   return `<h1>全体サマリ</h1>${stats}${body}`;
@@ -824,7 +839,7 @@ function viewPractice() {
   const stats = `<h2>習熟状況</h2><div class="card">${masteryDonutHtml()}</div>
   <div class="hint">収録問題 ${BANK.length} 問全体に対する内訳です（正解＝連続正解で克服／弱点＝不正解・わからない／未実施＝未挑戦）。解答は自動で学習ログに記録されます。<br>年度別の進捗と「回ごとの弱点復習」は <b>「年度別」タブ</b> から。<br>${esc(BANK_META.source || '出典: 情報処理推進機構(IPA) 過去問題')}</div>`;
 
-  return `<h1>過去問演習</h1>${resume}${menu}${stats}`;
+  return `<h1>過去問演習</h1><div class="cols2"><div>${resume}${menu}</div><div>${stats}</div></div>`;
 }
 function pickExam(v) { const [y, t] = v.split('_'); state.pickYear = Number(y); state.pickTerm = t; }
 function startPractice(mode) {
@@ -932,7 +947,7 @@ function viewSettings() {
   const correct = store.logs.reduce((s, l) => s + l.correct, 0);
   const dleft = daysUntilExam();
   const weak = weakList().length, okN = BANK.filter(q => isOk(q.id)).length, attemptedN = BANK.filter(q => isAttempted(q.id)).length;
-  return `<h1>設定</h1>
+  return `<h1>設定</h1><div class="cols2"><div>
   <h2>試験日</h2>
   <div class="card">
     <div class="settings-row"><label>試験日</label><input type="date" value="${store.examDate}" oninput="setExamDate(this.value, true)" onchange="setExamDate(this.value)" style="flex:1"></div>
@@ -948,20 +963,22 @@ function viewSettings() {
     <div class="settings-row"><span>累計 解答数</span><b class="num" style="margin-left:auto">${correct} / ${total} 問</b></div>
     <div class="settings-row"><span>演習 挑戦済み / 正解 / 弱点</span><b class="num" style="margin-left:auto">${attemptedN} / ${okN} / ${weak} 問</b></div>
   </div>
+  <div class="muted-note foot-pc" style="text-align:center;padding:10px">応用情報 学習記録 · v1<br>${esc(BANK_META.source || '')}<br>問題・正解はIPA公開の過去問題／解答例に基づきます（出典明記を条件にIPAが再利用を許諾）。<b>解説はAI生成で誤りを含む可能性があります。</b></div>
+  </div><div>
   <h2>クラウド自動バックアップ</h2>
   <div class="card backup">
     ${cloudSettingsHtml()}
   </div>
   <h2>データ</h2>
-  <div class="card backup">
+  <div class="card backup datagrid">
     <button onclick="exportJson()">📤 バックアップをエクスポート（JSON）</button>
     <button onclick="document.getElementById('importFile').click()">📥 バックアップをインポート（JSON）</button>
     <input type="file" id="importFile" accept="application/json,.json" style="display:none" onchange="importData(this)">
     <button class="danger" onclick="resetProgress()">🔁 演習の習熟データだけリセット</button>
     <button class="danger" onclick="wipeAll()">🗑 すべてのデータを削除</button>
     <div class="hint">データはこの端末のブラウザ内（localStorage）にだけ保存されます。記録日数: ${logDates().length}日・演習挑戦: ${attemptedN}問。機種変更や別端末との共有はクラウド自動バックアップ、またはJSONのエクスポート→インポートで。</div>
-  </div>
-  <div class="muted-note" style="text-align:center;padding:10px">応用情報 学習記録 · v1<br>${esc(BANK_META.source || '')}<br>問題・正解はIPA公開の過去問題／解答例に基づきます（出典明記を条件にIPAが再利用を許諾）。<b>解説はAI生成で誤りを含む可能性があります。</b></div>`;
+  </div></div></div>
+  <div class="muted-note foot-sp" style="text-align:center;padding:10px">応用情報 学習記録 · v1<br>${esc(BANK_META.source || '')}<br>問題・正解はIPA公開の過去問題／解答例に基づきます（出典明記を条件にIPAが再利用を許諾）。<b>解説はAI生成で誤りを含む可能性があります。</b></div>`;
 }
 // iOSの日付ピッカーは change が発火しない／遅れることがあるため input でも保存する。
 // input 時（quiet）は再描画しない（描画で入力欄が作り直されるとピッカーが閉じるため）。ホームは表示時に store を読む。

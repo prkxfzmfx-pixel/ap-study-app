@@ -265,10 +265,20 @@ assert(qh.indexOf('class="choice') > qh.indexOf('class="qright"'), '選択肢は
 api.answerQuiz(api.BANK_BY_ID[api.state.practice.queue[0]].answer);
 assert(elements.main.innerHTML.indexOf('class="verdict') > elements.main.innerHTML.indexOf('class="qright"'), '正誤・解説は右列');
 api.endPractice();
-assert.strictEqual(elements.main.className, '', '演習トップでは wide なし');
+assert.strictEqual(elements.main.className, 'mid', '演習トップは mid（2列）');
+assert(elements.main.innerHTML.includes('class="cols2"'), '演習トップは cols2');
+api.go('summary');
+assert.strictEqual(elements.main.className, 'wide', '年度別は wide');
+assert(elements.main.innerHTML.includes('class="card exgrid"'), '年度別は exgrid（回を横並び）');
+api.go('settings');
+assert.strictEqual(elements.main.className, 'mid', '設定は mid（2列）');
+const st = elements.main.innerHTML;
+assert(st.includes('class="cols2"') && st.indexOf('試験日') < st.indexOf('クラウド自動バックアップ'), '設定は cols2（左=試験日・統計／右=バックアップ・データ）');
 api.go('home');
-assert.strictEqual(elements.main.className, '', 'ホームでは wide なし');
-console.log('OK PC幅2列レイアウト（演習中のみ wide・問題文左／選択肢と解説右）');
+assert.strictEqual(elements.main.className, '', 'ホームは従来幅');
+api.go('cal');
+assert.strictEqual(elements.main.className, '', 'カレンダーは従来幅');
+console.log('OK PC幅レイアウト（問題=左右2列・年度別=横並び・演習トップ/設定=2列・ホーム/カレンダーは従来幅）');
 
 // 10) 設定に AI解説の免責＋出典、クラウド自動バックアップUI、収録一覧は撤去
 api.go('settings');
