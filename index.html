@@ -223,6 +223,16 @@ table.cal td .marks { display: flex; gap: 3px; justify-content: center; margin-t
 .qtext img { max-width: 100%; height: auto; vertical-align: middle; margin: 6px 0; background: #fff; padding: 4px; border-radius: 6px; border: 1px solid var(--border); }
 /* 図表画像（PDFから切り出し）。図は黒線on白なので背景を白固定にしてダークでも視認できるようにする */
 .qimg { max-width: 100%; height: auto; display: block; margin: 0 auto 14px; background: #fff; padding: 8px; border-radius: 8px; border: 1px solid var(--border); }
+/* PC・タブレット横（幅900px以上）の演習画面: 横幅を広げ、左=問題文・図／右=選択肢・解説の2列。
+   左列は画面内に収まる高さで固定（はみ出す分だけ左列内でスクロール）、図は画面の高さに収まるよう縮小。iPhone幅では従来の1列のまま */
+@media (min-width: 900px) {
+  main.wide { max-width: 1320px; padding: 0 24px 24px; }
+  main.wide .qgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+  main.wide .qleft { position: sticky; top: 0; max-height: calc(var(--appH, 800px) - 150px); overflow-y: auto; padding-right: 6px; }
+  main.wide .qleft .qtext { font-size: 17px; }
+  main.wide .qimg, main.wide .choices-composite { max-height: calc(var(--appH, 800px) - 240px); width: auto; }
+  main.wide .qright .choice { margin-bottom: 10px; }
+}
 .choice {
   display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left;
   padding: 12px; margin-bottom: 8px; border-radius: 12px; line-height: 1.6;
@@ -525,6 +535,7 @@ function render() {
   else if (state.tab === 'practice') html = viewPractice();
   else if (state.tab === 'settings') html = viewSettings();
   main.innerHTML = html;
+  main.className = (state.tab === 'practice' && state.practice && BANK.length) ? 'wide' : '';   // PC幅で演習を2列表示（CSS @media）
   const nav = document.getElementById('nav');
   nav.innerHTML = TABS.map(t =>
     `<button class="${state.tab === t.id ? 'active' : ''}" onclick="go('${t.id}')">
@@ -892,7 +903,8 @@ function viewQuiz() {
       <button onclick="endPractice()" style="padding:6px 10px">‹ 中断</button>
       <div style="font-weight:700">${esc(p.label)}</div>
       <div style="margin-left:auto;font-size:11px;color:var(--muted)">中断しても続きから再開できます</div></div>
-    <div class="card">${meta}<div class="qtext">${qTextHtml(q.text)}</div>${(q.img && !/\[\[img:/.test(q.text || '')) ? `<img class="qimg" src="${esc(q.img)}" alt="図表" loading="lazy">` : ''}${choices}${after}</div>`;
+    <div class="card qgrid"><div class="qleft">${meta}<div class="qtext">${qTextHtml(q.text)}</div>${(q.img && !/\[\[img:/.test(q.text || '')) ? `<img class="qimg" src="${esc(q.img)}" alt="図表" loading="lazy">` : ''}</div>
+      <div class="qright">${choices}${after}</div></div>`;
 }
 function answerQuiz(k) {
   const p = state.practice; if (!p || p.picked != null) return;

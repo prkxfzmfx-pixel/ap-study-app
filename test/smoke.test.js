@@ -255,6 +255,21 @@ if (qn) {
 api.endPractice();
 console.log('OK 解説UI表示＋AI生成の注記／解説なしはプレースホルダ');
 
+// 9b) PC幅の2列レイアウト: 演習中だけ main に wide クラス、問題文=左列(qleft)／選択肢・解説=右列(qright)
+api.pickExam('6_aki'); api.startPractice('year'); api.go('practice');
+assert.strictEqual(elements.main.className, 'wide', '演習中は main.wide');
+const qh = elements.main.innerHTML;
+assert(qh.includes('class="card qgrid"') && qh.includes('class="qleft"') && qh.includes('class="qright"'), '問題は qgrid（左右2列の器）');
+assert(qh.indexOf('class="qtext"') > qh.indexOf('class="qleft"') && qh.indexOf('class="qtext"') < qh.indexOf('class="qright"'), '問題文は左列');
+assert(qh.indexOf('class="choice') > qh.indexOf('class="qright"'), '選択肢は右列');
+api.answerQuiz(api.BANK_BY_ID[api.state.practice.queue[0]].answer);
+assert(elements.main.innerHTML.indexOf('class="verdict') > elements.main.innerHTML.indexOf('class="qright"'), '正誤・解説は右列');
+api.endPractice();
+assert.strictEqual(elements.main.className, '', '演習トップでは wide なし');
+api.go('home');
+assert.strictEqual(elements.main.className, '', 'ホームでは wide なし');
+console.log('OK PC幅2列レイアウト（演習中のみ wide・問題文左／選択肢と解説右）');
+
 // 10) 設定に AI解説の免責＋出典、クラウド自動バックアップUI、収録一覧は撤去
 api.go('settings');
 const sHtml = elements.main.innerHTML;
@@ -465,5 +480,5 @@ console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesIma
   assert(pinFailed, '誤ったコードは復号失敗（AES-GCM認証エラー）');
   console.log('OK かんたん設定コード（復号往復・誤コード検出）');
 
-  console.log('\n=== 全24項目 PASS ===');
+  console.log('\n=== 全25項目 PASS ===');
 })().catch(e => { console.error(e); process.exit(1); });
