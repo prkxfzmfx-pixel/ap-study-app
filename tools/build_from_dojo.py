@@ -121,7 +121,15 @@ def strip_tags(s, on_img=None):
     # 下線（主キー・外部キー表記など） → プレースホルダ（アプリ側で <u> に描画）。内側は素のテキストにする
     s = re.sub(r'<u>(.*?)</u>', lambda m: '[[u:' + re.sub(r'<[^>]+>', '', m.group(1)).strip() + ']]', s, flags=re.S)
     # 分数 <span class="frac"><span>分子</span>分母</span> → （分子）/（分母）
-    s = re.sub(r'<span class="frac">\s*<span>(.*?)</span>(.*?)</span>', _frac_repl, s, flags=re.S)
+    # 入れ子の分数（例 1/(1/X+1/Y+1/Z)）に対応するため、内側にspanを含まない最内の分数から順に置換を繰り返す。
+    # 最内パターンでは内側を (?:(?!<span).)*? に制限し、非貪欲マッチが外側の分数の </span> を誤って拾う不具合を防ぐ。
+    inner_frac = re.compile(r'<span class="frac">\s*<span>((?:(?!<span).)*?)</span>((?:(?!<span).)*?)</span>', re.S)
+    while True:
+        s2 = inner_frac.sub(_frac_repl, s)
+        if s2 == s:
+            break
+        s = s2
+    s = re.sub(r'<span class="frac">\s*<span>(.*?)</span>(.*?)</span>', _frac_repl, s, flags=re.S)  # 残り（分子分母に他のspanを含む場合）
     # 上付き・下付き → 範囲を明示するプレースホルダ（アプリ側で <sup>/<sub> に描画）
     s = re.sub(r'<sup>(.*?)</sup>', lambda m: '[[sup:' + re.sub(r'<[^>]+>', '', m.group(1)).strip() + ']]', s, flags=re.S)
     s = re.sub(r'<sub>(.*?)</sub>', lambda m: '[[sub:' + re.sub(r'<[^>]+>', '', m.group(1)).strip() + ']]', s, flags=re.S)
