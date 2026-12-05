@@ -158,6 +158,25 @@ nav button.active { color: var(--accent); font-weight: 600; }
 .streak .v { color: var(--accent); }
 .statgrid { display: flex; gap: 10px; flex-wrap: wrap; }
 .statgrid .kpi { flex: 1; }
+/* 年度別タブの全体サマリ（5項目）。スマホ: 正答率を最上段に横長で大きく、その下に収録/挑戦済み/正解/弱点の4つ。
+   PC幅（900px〜）: 5つとも幅を詰めて横一列（収録→挑戦済み→正解→弱点→正答率） */
+.sumstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.sumstats .kpi { min-width: 0; padding: 12px 6px; }
+.sumstats .kpi.acc { grid-column: 1 / -1; order: -1; display: flex; align-items: center; justify-content: center; gap: 14px; }
+.sumstats .kpi.acc .v { font-size: 30px; }
+.sumstats .kpi.acc .l { margin-top: 0; text-align: left; line-height: 1.5; }
+/* 正答率の色: 合格目安60%以上=緑／未満=赤（ラベルに目安を併記） */
+.accv-ok { color: var(--good); }
+.accv-ng { color: var(--danger); }
+.accpill { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; margin-left: 6px; vertical-align: 1px; background: var(--surface-2); }
+.accpill.accv-ok { background: var(--good-bg); }
+.accpill.accv-ng { background: var(--danger-bg); }
+@media (min-width: 900px) {
+  main.wide .sumstats { grid-template-columns: repeat(5, 170px); }
+  main.wide .sumstats .kpi.acc { grid-column: auto; order: 0; display: block; }
+  main.wide .sumstats .kpi.acc .v { font-size: 26px; }
+  main.wide .sumstats .kpi.acc .l { margin-top: 2px; text-align: center; }
+}
 
 /* ログフォーム */
 .seg { display: flex; gap: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -236,7 +255,7 @@ table.cal td .marks { display: flex; gap: 3px; justify-content: center; margin-t
   main.mid .datagrid .hint { grid-column: 1 / -1; }
   main.mid .foot-sp { display: none; }
   /* 年度別サマリ: 回の行を横に並べる（幅に応じて2〜3列） */
-  main.wide .exgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 0 28px; }
+  main.wide .exgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 0 28px; }
   main.wide .exgrid .exrow { border-top: none; border-bottom: 1px solid var(--grid); padding-top: 8px; padding-bottom: 8px; }
   main.wide .qgrid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 28px; align-items: start; }
   main.wide .qleft { position: sticky; top: 0; max-height: calc(var(--appH, 800px) - 150px); overflow-y: auto; padding-right: 6px; }
@@ -681,17 +700,22 @@ function dayDetailHtml(iso) {
 function startAddCal(iso) { state.selDate = iso; state.form = newForm(iso); render(); }
 
 /* ---- 年度別サマリ（旧グラフタブ） ---- */
+// 挑戦済みに対する正解の割合（%・整数）。未挑戦なら null
+function accRate(correct, attempted) { return attempted ? Math.round(correct / attempted * 100) : null; }
+const accCls = r => r == null ? '' : (r >= 60 ? 'accv-ok' : 'accv-ng');   // 合格目安60%
 function viewSummary() {
   const weak = weakList().length, okN = BANK.filter(q => isOk(q.id)).length, attemptedN = BANK.filter(q => isAttempted(q.id)).length;
-  const stats = `<div class="statgrid">
+  const acc = accRate(okN, attemptedN);
+  const stats = `<div class="sumstats">
     <div class="kpi"><div class="v">${BANK.length}<small>問</small></div><div class="l">収録</div></div>
     <div class="kpi"><div class="v">${attemptedN}<small>問</small></div><div class="l">挑戦済み</div></div>
     <div class="kpi"><div class="v" style="color:var(--good)">${okN}<small>問</small></div><div class="l">正解</div></div>
     <div class="kpi"><div class="v" style="color:var(--danger)">${weak}<small>問</small></div><div class="l">弱点</div></div>
+    <div class="kpi acc"><div class="v ${accCls(acc)}">${acc == null ? '—' : acc + '<small>%</small>'}</div><div class="l">正答率<br>（正解÷挑戦済み・目安60%）</div></div>
   </div>`;
   const body = BANK.length
     ? `<h2>年度別サマリ</h2><div class="card exgrid">${examSummaryHtml(true)}</div>
-       <div class="hint">弱点がある回をタップすると、その回の弱点だけを復習できます（緑=正解／赤=弱点、収録数に対する割合）。各回の「未回答問題を実施」ボタンで、まだ解いていない問題だけを出題できます。<br>${esc(BANK_META.source || '')}</div>`
+       <div class="hint">弱点がある回をタップすると、その回の弱点だけを復習できます（バーは緑=正解／赤=弱点、収録数に対する割合）。回名の横の「正答率」はその回で挑戦した問題のうち正解の割合です（60%以上=緑／未満=赤）。各回の「未回答問題を実施」ボタンで、まだ解いていない問題だけを出題できます。<br>${esc(BANK_META.source || '')}</div>`
     : `<div class="card"><div class="empty">問題データが読み込めませんでした。<br>オンラインで開き直してください。</div></div>`;
   return `<h1>全体サマリ</h1>${stats}${body}`;
 }
@@ -787,7 +811,7 @@ function examSummaryHtml(tappable) {
         <button class="exbtn" ${un > 0 ? `onclick="event.stopPropagation();startYearUnanswered(${e.year},'${e.term}')"` : 'disabled'}>${un > 0 ? `未回答問題を実施（${un}問）▶` : '未回答なし'}</button>
       </div>`;
     return `<div ${rowAttr}>
-      <div class="exrow-h"><span class="exn">${esc(e.label)}${canReview ? ' <span class="tapmark">▶</span>' : ''}</span>
+      <div class="exrow-h"><span class="exn">${esc(e.label)}${(() => { const r = accRate(pr.correct, pr.attempted); return r == null ? '' : `<span class="accpill ${accCls(r)}">正答率${r}%</span>`; })()}${canReview ? ' <span class="tapmark">▶</span>' : ''}</span>
         <span class="exc num">収録${pr.included}問中 挑戦${pr.attempted}・<b style="color:var(--good)">正解${pr.correct}</b>・<b style="color:var(--danger)">弱点${pr.weak}</b></span></div>
       ${progressBarHtml(pr)}${acts}</div>`;
   }).join('');
@@ -1197,7 +1221,7 @@ if (typeof module !== 'undefined' && module.exports) {
     get store() { return store; }, set store(v) { store = v; },
     state, defaultStore, migrate,
     go, render, startAdd, formSet, saveForm, delLog, currentStreak, weekCount, weekCountFn: weekCount,
-    partAgg, logDates, recordPracticeAnswer, viewSummary, examSummaryHtml, startYearReview, startYearUnanswered,
+    partAgg, logDates, recordPracticeAnswer, viewSummary, examSummaryHtml, startYearReview, startYearUnanswered, accRate,
     calSelect, startAddCal, calMove,
     statusOf, isAttempted, isWeak, isOk, weakList, applyResult, examProgress, validSession, persistSession, resumeSession,
     startPractice, answerQuiz, nextQuiz, endPractice, setQMemo, pickExam, qSource, examLabel, dojoUrl, UNKNOWN, qTextHtml,

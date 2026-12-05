@@ -278,6 +278,21 @@ api.go('home');
 assert.strictEqual(elements.main.className, '', 'ホームは従来幅');
 api.go('cal');
 assert.strictEqual(elements.main.className, '', 'カレンダーは従来幅');
+// 9c) 年度別: 全体の正答率（正解÷挑戦済み）KPI と、回ごとの正答率ピル
+api.resetProgress();
+api.go('summary');
+assert(elements.main.innerHTML.includes('class="sumstats"') && elements.main.innerHTML.includes('正答率'), '全体サマリに正答率KPI（5項目）');
+assert(/kpi acc"><div class="v ">—/.test(elements.main.innerHTML), '未挑戦なら正答率は —');
+assert(!elements.main.innerHTML.includes('accpill'), '未挑戦の回に正答率ピルは出さない');
+const accQs = api.BANK.filter(q => q.year === 6 && q.term === 'aki').slice(0, 4);
+accQs.forEach((q, i) => api.applyResult(q.id, i < 3));   // 3問正解・1問不正解 → 75%
+api.go('summary');
+const sh = elements.main.innerHTML;
+assert(sh.includes('<div class="v accv-ok">75<small>%</small>'), '全体正答率 3/4=75%（60%以上は緑）');
+assert(sh.includes('<span class="accpill accv-ok">正答率75%</span>'), '令和6年秋の行に正答率75%');
+assert.strictEqual(api.accRate(1, 4), 25, 'accRate 1/4=25');
+assert.strictEqual(api.accRate(0, 0), null, 'accRate 未挑戦=null');
+api.resetProgress();
 console.log('OK PC幅レイアウト（問題=左右2列・年度別=横並び・演習トップ/設定=2列・ホーム/カレンダーは従来幅）');
 
 // 10) 設定に AI解説の免責＋出典、クラウド自動バックアップUI、収録一覧は撤去
