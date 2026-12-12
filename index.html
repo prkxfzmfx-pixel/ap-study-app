@@ -393,7 +393,8 @@ const DEFAULT_EXAM_NAME = '応用情報 後期(科目A)';
 const OLD_DEFAULT_EXAM = { date: '2026-10-28', name: '応用情報 前期(科目A)' };
 
 function defaultStore() {
-  return { version: 3, examDate: DEFAULT_EXAM_DATE, examName: DEFAULT_EXAM_NAME, logs: [], mastery: {}, qmemo: {}, session: null };
+  return { version: 3, examDate: DEFAULT_EXAM_DATE, examName: DEFAULT_EXAM_NAME, logs: [], mastery: {}, qmemo: {}, session: null,
+    qmemoT: {}, deletedLogs: {}, settingsT: 0, epoch: 0 };
 }
 let store = loadStore();
 function loadStore() {
@@ -405,6 +406,12 @@ function loadStore() {
   return migrate(s);
 }
 function migrate(s) {
+  s = normalize(s);
+  persist(s);
+  return s;
+}
+// 形の補正・旧形式の移行（副作用なし）。クラウドから取得したデータのマージ前にも使う
+function normalize(s) {
   if (!s || typeof s !== 'object') s = defaultStore();
   if (!s.examDate) s.examDate = DEFAULT_EXAM_DATE;
   if (!s.examName) s.examName = DEFAULT_EXAM_NAME;
@@ -413,6 +420,11 @@ function migrate(s) {
   if (!s.mastery || typeof s.mastery !== 'object') s.mastery = {};
   if (!s.qmemo || typeof s.qmemo !== 'object') s.qmemo = {};
   if (!('session' in s)) s.session = null;
+  // 端末間同期用（2026-12 追加）: メモ更新時刻・削除済みログ・試験日設定の更新時刻・全置換の世代
+  if (!s.qmemoT || typeof s.qmemoT !== 'object') s.qmemoT = {};
+  if (!s.deletedLogs || typeof s.deletedLogs !== 'object') s.deletedLogs = {};
+  s.settingsT = Number(s.settingsT) || 0;
+  s.epoch = Number(s.epoch) || 0;
   delete s.notes;                 // v1のノート機能は廃止
   s.logs.forEach(l => {
     l.total = Math.max(0, Number(l.total) || 0);
@@ -432,11 +444,27 @@ function migrate(s) {
     }
   }
   s.version = 3;
-  persist(s);
   return s;
 }
 function persist(s) { try { localStorage.setItem(LS_KEY, JSON.stringify(s || store)); } catch (e) {} }
-function save() { persist(store); }
+function save() { persist(store); cloudSyncSoon(); }
+// 保存の4秒後にクラウドと同期（連続操作はまとめる）
+let cloudSyncTimer = null;
+function cloudSyncSoon() {
+  let token = null;
+  try { token = localStorage.getItem('apstudy.cloudToken'); } catch (e) {}
+  if (!token) return;
+  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => { cloudSyncTimer = null; cloudBackup(); }, 4000);
+  if (cloudSyncTimer && cloudSyncTimer.unref) cloudSyncTimer.unref();   // Node（テスト）でプロセスを生かし続けない
+}
+// 端末ID（localStorageのみ・同期しない）。演習の当日ログを端末ごとに分け、両端末の解答数を合算できるようにする
+function deviceId() {
+  let d = null;
+  try { d = localStorage.getItem('apstudy.deviceId'); } catch (e) {}
+  if (!d) { d = 'd' + uid(); try { localStorage.setItem('apstudy.deviceId', d); } catch (e) {} }
+  return d;
+}
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
 /* ============ 日付ユーティリティ ============ */
@@ -448,6 +476,7 @@ function isoToDate(iso) { const [y, m, d] = iso.split('-').map(Number); return n
 function toISO(dt) { return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`; }
 function addDays(iso, n) { const d = isoToDate(iso); d.setDate(d.getDate() + n); return toISO(d); }
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
+function fmtDateTime(ms) { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
 function fmtMD(iso) { const d = isoToDate(iso); return `${d.getMonth() + 1}/${d.getDate()}(${WD[d.getDay()]})`; }
 function daysBetween(aIso, bIso) { return Math.round((isoToDate(bIso) - isoToDate(aIso)) / 86400000); }
 function daysUntilExam() { return daysBetween(todayISO(), store.examDate); }
@@ -478,9 +507,11 @@ function partAgg(part) {
 // 演習の解答を当日の practice ログに集計（カレンダー・ストリーク・サマリに自動連携）
 function recordPracticeAnswer(part, isCorrect) {
   const date = todayISO();
-  let log = store.logs.find(l => l.date === date && l.part === part && l.source === 'practice');
-  if (!log) { log = { id: uid(), date, part, total: 0, correct: 0, memo: '', source: 'practice' }; store.logs.push(log); }
+  const dev = deviceId();
+  let log = store.logs.find(l => l.date === date && l.part === part && l.source === 'practice' && l.dev === dev);
+  if (!log) { log = { id: uid(), date, part, total: 0, correct: 0, memo: '', source: 'practice', dev }; store.logs.push(log); }
   log.total += 1; if (isCorrect) log.correct += 1;
+  log.u = Date.now();
 }
 
 /* ============ 習熟ステータス（未挑戦／正解／弱点） ============ */
@@ -500,6 +531,7 @@ function applyResult(qid, isCorrect) {
   } else {
     m.status = 'weak'; m.correctStreak = 0;
   }
+  m.t = Date.now();   // 端末間同期で新しい方を採用するための更新時刻
   store.mastery[qid] = m;
 }
 // 回ごとの進捗集計: { included, attempted, correct, weak }
@@ -658,10 +690,10 @@ function saveForm() {
   let correct = Math.max(0, Number(f.correct) || 0);
   if (total <= 0) { toast('問題数を入力してください'); return; }
   if (correct > total) correct = total;
-  store.logs.push({ id: uid(), date: f.date, part: f.part, total, correct, memo: (f.memo || '').trim(), source: 'manual' });
+  store.logs.push({ id: uid(), date: f.date, part: f.part, total, correct, memo: (f.memo || '').trim(), source: 'manual', u: Date.now() });
   save(); state.form = null; render(); toast('記録しました 🎉');
 }
-function delLog(id) { store.logs = store.logs.filter(l => l.id !== id); save(); render(); }
+function delLog(id) { store.logs = store.logs.filter(l => l.id !== id); store.deletedLogs[id] = Date.now(); save(); render(); }
 
 /* ---- カレンダー ---- */
 function viewCal() {
@@ -961,7 +993,12 @@ function nextQuiz() {
   persistSession();            // 完了したら store.session は null になる
   render(); const m = document.getElementById('main'); if (m) m.scrollTo(0, 0);
 }
-function setQMemo(qid, v) { const t = (v || '').trim(); if (t) store.qmemo[qid] = t; else delete store.qmemo[qid]; save(); }
+function setQMemo(qid, v) {
+  const t = (v || '').trim();
+  if ((store.qmemo[qid] || '') === t) return;
+  if (t) store.qmemo[qid] = t; else delete store.qmemo[qid];
+  store.qmemoT[qid] = Date.now(); save();
+}
 // 中断: 演習ビューを閉じるが store.session は残す（再開可能）
 function endPractice() { state.practice = null; render(); }
 
@@ -1014,15 +1051,15 @@ function setExamDate(v, quiet) {
   let fixed = v;
   while (fixed < today) fixed = `${Number(fixed.slice(0, 4)) + 1}${fixed.slice(4)}`;
   if (fixed.endsWith('-02-29') && isoToDate(fixed).getMonth() !== 1) fixed = fixed.slice(0, 5) + '02-28';  // うるう日の補正
-  if (store.examDate !== fixed) { store.examDate = fixed; save(); }
+  if (store.examDate !== fixed) { store.examDate = fixed; store.settingsT = Date.now(); save(); }
   const el = typeof document !== 'undefined' && document.getElementById && document.getElementById('examLeft');
   if (el) el.textContent = examLeftText(daysUntilExam());
   if (!quiet) { render(); if (fixed !== v) toast(`過去の日付のため ${fixed} にしました`); }
 }
 function examLeftText(d) { return d > 0 ? d + '日' : d === 0 ? '本日' : (-d) + '日前'; }
-function setExamName(v) { store.examName = (v || '').trim() || DEFAULT_EXAM_NAME; save(); render(); }
-function resetExam() { store.examDate = DEFAULT_EXAM_DATE; store.examName = DEFAULT_EXAM_NAME; save(); render(); toast('既定の試験日に戻しました'); }
-function resetProgress() { if (!confirm('演習の習熟（正解／弱点）・メモ・中断セッションを消去します。学習ログは残ります。よろしいですか？')) return; store.mastery = {}; store.qmemo = {}; store.session = null; state.practice = null; save(); render(); toast('習熟データをリセットしました'); }
+function setExamName(v) { store.examName = (v || '').trim() || DEFAULT_EXAM_NAME; store.settingsT = Date.now(); save(); render(); }
+function resetExam() { store.examDate = DEFAULT_EXAM_DATE; store.examName = DEFAULT_EXAM_NAME; store.settingsT = Date.now(); save(); render(); toast('既定の試験日に戻しました'); }
+function resetProgress() { if (!confirm('演習の習熟（正解／弱点）・メモ・中断セッションを消去します。学習ログは残ります。クラウド同期中の他の端末もリセットされます。よろしいですか？')) return; store.mastery = {}; store.qmemo = {}; store.qmemoT = {}; store.session = null; store.epoch = Date.now(); state.practice = null; save(); render(); toast('習熟データをリセットしました'); }
 function exportJson() {
   const blob = new Blob([JSON.stringify(store, null, 1)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -1040,22 +1077,26 @@ function importData(input) {
       const data = JSON.parse(reader.result);
       if (!data || !Array.isArray(data.logs)) throw new Error('形式が違います');
       if (!confirm(`インポートすると現在のデータを置き換えます。よろしいですか？`)) { input.value = ''; return; }
-      store = migrate(data);
-      save(); render(); alert('インポート完了');
+      store = migrate(data); store.epoch = Date.now();   // 他の端末もこの内容に置き換わる
+      save(); render(); alert('インポート完了（クラウド同期中の他の端末もこの内容になります）');
     } catch (e) { alert('インポート失敗: ' + (e && e.message || e)); }
     input.value = '';
   };
   reader.readAsText(file);
 }
 function wipeAll() {
-  if (!confirm('すべての記録・演習の習熟データを削除します。よろしいですか？')) return;
+  if (!confirm('すべての記録・演習の習熟データを削除します。クラウド同期中の他の端末からも消えます（クラウドの過去世代は履歴に残ります）。よろしいですか？')) return;
   if (!confirm('本当に削除しますか？（エクスポートしていないデータは戻せません）')) return;
   try { localStorage.removeItem(LS_KEY); } catch (e) {}
-  store = loadStore(); state.practice = null; render();
+  store = loadStore(); store.epoch = Date.now(); state.practice = null; save(); render();
 }
 
-/* ================= クラウド自動バックアップ（家計簿・筋トレアプリと同一仕様） ================= */
-// アプリを開いたとき1日1回、非公開GitHubリポジトリへ全データをアップロードする。
+/* ================= クラウド同期（自動バックアップ＋端末間マージ） ================= */
+// 起動時・前面復帰時・保存の4秒後・表示中は10分ごとに、非公開GitHubリポジトリの apstudy.json と同期する。
+// 家計簿・筋トレは「更新時刻が新しい端末のデータで丸ごと置き換え」だが、本アプリは演習を複数端末で
+// 並行して進めるため、問題ごと（mastery[qid].t）・ログごと（logs[].u／削除はdeletedLogs）に新しい方を採る
+// マージ方式にしている（丸ごと置き換えだと、片方の端末で解いた分が消える。2026-12に実際に発生）。
+// リセット・インポート・全削除・クラウドから復元 は epoch を更新し、epoch が新しい側で丸ごと置き換える。
 // トークン（Fine-grained PAT）は端末のlocalStorageにのみ保存され、エクスポートにも含まれない。
 const CLOUD_REPO = 'prkxfzmfx-pixel/app-backups';
 const CLOUD_FILE = 'apstudy.json';
@@ -1067,31 +1108,128 @@ function b64utf8(s) { const bytes = new TextEncoder().encode(s); let bin = ''; f
 function cloudApi() { return `https://api.github.com/repos/${CLOUD_REPO}/contents/${CLOUD_FILE}`; }
 function cloudHeaders(token) { return { 'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json' }; }
 function recordCount(s) { return ((s && Array.isArray(s.logs)) ? s.logs.length : 0) + ((s && s.mastery) ? Object.keys(s.mastery).length : 0); }
-async function cloudBackup(force) {
+function isStoreShape(s) { return !!s && typeof s === 'object' && Array.isArray(s.logs); }
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+// 2つのstoreをマージした新しいstoreを返す（a=この端末, b=クラウド。どちらも変更しない）。
+// 同じ問題・ログが両方で更新されていれば更新時刻の新しい方。時刻の無い旧データ同士は、記録件数の多い側
+// （＝よく使っている端末）を優先する。中断セッション(session)は端末ごとのものなので a のまま。
+function mergeStores(a, b) {
+  a = normalize(clone(a)); b = normalize(clone(b));
+  if (a.epoch !== b.epoch) {
+    const w = a.epoch > b.epoch ? a : b;
+    w.session = a.session;
+    return w;
+  }
+  const aFirst = recordCount(a) >= recordCount(b);
+  const pick = (x, y, tx, ty) => {
+    if (x === undefined) return y;
+    if (y === undefined) return x;
+    if (tx !== ty) return tx > ty ? x : y;
+    return aFirst ? x : y;
+  };
+  const r = { version: 3, session: a.session, epoch: a.epoch };
+  // 試験日・試験名
+  const sa = { examDate: a.examDate, examName: a.examName }, sb = { examDate: b.examDate, examName: b.examName };
+  Object.assign(r, pick(sa, sb, a.settingsT, b.settingsT));
+  r.settingsT = Math.max(a.settingsT, b.settingsT);
+  // ログ（id単位。削除済みidは、削除より後に更新されていない限り復活させない）
+  r.deletedLogs = { ...a.deletedLogs };
+  for (const id in b.deletedLogs) r.deletedLogs[id] = Math.max(r.deletedLogs[id] || 0, b.deletedLogs[id]);
+  const la = {}, lb = {};
+  a.logs.forEach(l => { la[l.id] = l; });
+  b.logs.forEach(l => { lb[l.id] = l; });
+  const ids = [...a.logs.map(l => l.id), ...b.logs.map(l => l.id).filter(id => !la[id])];
+  r.logs = [];
+  ids.forEach(id => {
+    const l = pick(la[id], lb[id], la[id] && (la[id].u || 0), lb[id] && (lb[id].u || 0));
+    if (r.deletedLogs[id] && r.deletedLogs[id] >= (l.u || 0)) return;
+    r.logs.push(l);
+  });
+  // 習熟（問題単位）
+  r.mastery = {};
+  new Set([...Object.keys(a.mastery), ...Object.keys(b.mastery)]).forEach(q => {
+    const ma = a.mastery[q], mb = b.mastery[q];
+    r.mastery[q] = pick(ma, mb, ma && (ma.t || 0), mb && (mb.t || 0));
+  });
+  // 問題メモ（削除も qmemoT の時刻で伝える）
+  r.qmemo = {}; r.qmemoT = {};
+  new Set([...Object.keys(a.qmemo), ...Object.keys(b.qmemo), ...Object.keys(a.qmemoT), ...Object.keys(b.qmemoT)]).forEach(q => {
+    const ta = a.qmemoT[q] || 0, tb = b.qmemoT[q] || 0;
+    let v;
+    if (ta !== tb) v = ta > tb ? a.qmemo[q] : b.qmemo[q];
+    else v = aFirst ? (a.qmemo[q] !== undefined ? a.qmemo[q] : b.qmemo[q]) : (b.qmemo[q] !== undefined ? b.qmemo[q] : a.qmemo[q]);
+    if (v) r.qmemo[q] = v;
+    if (ta || tb) r.qmemoT[q] = Math.max(ta, tb);
+  });
+  return r;
+}
+// 同期対象の中身が同じか（キー順・ログ順・端末ローカルのsessionの差は無視）
+function syncKey(s) {
+  const sortObj = o => { const r = {}; Object.keys(o || {}).sort().forEach(k => { r[k] = o[k]; }); return r; };
+  return JSON.stringify({
+    examDate: s.examDate, examName: s.examName, settingsT: s.settingsT || 0, epoch: s.epoch || 0,
+    logs: (s.logs || []).slice().sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)),
+    mastery: sortObj(s.mastery), qmemo: sortObj(s.qmemo), qmemoT: sortObj(s.qmemoT), deletedLogs: sortObj(s.deletedLogs),
+  });
+}
+// クラウドのバックアップを sha と中身ごと取得する。GETは必ずcache:'no-store'
+// （HTTPキャッシュ由来の古いレスポンスだと sha がずれ、既存ファイルへのPUTが422になるため）
+async function cloudFetch(token) {
+  const g = await fetch(cloudApi(), { headers: cloudHeaders(token), cache: 'no-store' });
+  if (g.status === 404) return { exists: false };
+  if (!g.ok) throw new Error('HTTP ' + g.status);
+  const j = await g.json();
+  let text = null;
+  if (j.content) {
+    text = new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\s/g, '')), ch => ch.charCodeAt(0)));
+  } else if (j.sha) {
+    // 1MBを超えるファイルは content が空で返るため raw で取り直す
+    const r = await fetch(cloudApi(), { headers: { ...cloudHeaders(token), 'Accept': 'application/vnd.github.raw+json' }, cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    text = await r.text();
+  }
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { /* 壊れたバックアップは無視して上書き対象にする */ }
+  return { exists: true, sha: j.sha, data: isStoreShape(data) ? data : null };
+}
+// 同期本体（関数名は互換のため cloudBackup のまま）。force=true は「今すぐバックアップ」: 差が無くてもアップロードする
+let cloudBusy = null;
+function cloudBackup(force) {
+  if (cloudBusy) return cloudBusy.then(() => cloudBackup(force));   // 同時実行しない（直列化）
+  cloudBusy = cloudSyncOnce(force).finally(() => { cloudBusy = null; });
+  return cloudBusy;
+}
+async function cloudSyncOnce(force) {
   const token = localStorage.getItem(CLOUD_TOKEN_KEY);
   if (!token) return { skipped: 'no-token' };
   const today = todayISO();
-  if (!force && cloudMeta().last === today) return { skipped: 'done-today' };
   try {
-    // GETは必ずcache:'no-store'。直前の別Accept形式のGET（トークン保存時のraw取得等）が
-    // HTTPキャッシュから返ると sha が取れず、既存ファイルへのPUTが422になるため。
-    const fetchSha = async () => {
-      const g = await fetch(cloudApi(), { headers: cloudHeaders(token), cache: 'no-store' });
-      return g.status === 200 ? (await g.json()).sha : undefined;
-    };
-    const put = sha => fetch(cloudApi(), {
-      method: 'PUT', headers: cloudHeaders(token),
-      body: JSON.stringify({ message: '自動バックアップ ' + today, content: b64utf8(JSON.stringify(store)), ...(sha ? { sha } : {}) }),
-    });
-    let res = await put(await fetchSha());
-    if (res.status === 422 || res.status === 409) {
-      // sha欠落（キャッシュ由来）や並行更新との競合。shaを取り直して1回だけ再試行
-      res = await put(await fetchSha());
+    let pulled = false, pushed = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const cloud = await cloudFetch(token);
+      const before = syncKey(store);
+      const merged = cloud.data ? mergeStores(store, cloud.data) : normalize(clone(store));
+      if (syncKey(merged) !== before) {
+        // 他端末の内容を取り込んだ
+        store = merged; persist(store); pulled = true;
+        render();
+      }
+      // クラウドが既に同じ内容ならアップロード不要（無駄なコミットを作らない）
+      if (!force && cloud.data && syncKey(normalize(clone(cloud.data))) === syncKey(store)) break;
+      const res = await fetch(cloudApi(), {
+        method: 'PUT', headers: cloudHeaders(token),
+        body: JSON.stringify({ message: '自動バックアップ ' + today, content: b64utf8(JSON.stringify(store)), ...(cloud.sha ? { sha: cloud.sha } : {}) }),
+      });
+      // 422/409 = sha欠落や他端末との同時更新。取り直してマージし直し、1回だけ再試行
+      if ((res.status === 422 || res.status === 409) && attempt === 0) continue;
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      pushed = true;
+      break;
     }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    setCloudMeta({ last: today, ok: true });
+    setCloudMeta({ ...cloudMeta(), last: today, lastAt: Date.now(), ok: true, err: '', ...(pulled ? { pulled: today } : {}) });
     if (state.tab === 'settings') render();
-    return { ok: true };
+    return { ok: true, pulled, pushed };
   } catch (e) {
     setCloudMeta({ ...cloudMeta(), ok: false, err: String(e && e.message || e) });
     if (state.tab === 'settings') render();
@@ -1104,9 +1242,9 @@ function cloudSettingsHtml() {
   let status;
   if (!tokenSet) status = '未設定（かんたん設定コードかトークンを入れると有効になります）';
   else if (!meta.last) status = 'トークン設定済み・バックアップ未実行';
-  else status = `最終バックアップ: ${meta.last}` + (meta.ok === false ? `　⚠️前回エラー: ${esc(meta.err || '')}` : ' ✅');
+  else status = `最終同期: ${meta.lastAt ? fmtDateTime(meta.lastAt) : meta.last}` + (meta.pulled ? `（他端末から最終取り込み: ${meta.pulled}）` : '') + (meta.ok === false ? `　⚠️前回エラー: ${esc(meta.err || '')}` : ' ✅');
   return `
-    <div class="hint">アプリを開いたとき1日1回、非公開リポジトリ（${CLOUD_REPO}）へ自動バックアップします。過去の世代も履歴に残ります。</div>
+    <div class="hint">アプリを開いたとき・戻ったとき・記録したとき（4秒後）・表示中は10分ごとに、非公開リポジトリ（${CLOUD_REPO}）と自動同期します。iPhone・PCなど複数の端末で解いた分は問題ごとに合算され、どの端末でも同じ内容になります。過去の世代も履歴に残ります。</div>
     <div style="font-size:13px">${status}</div>
     <div class="addrow">
       <input type="password" id="cloudPin" inputmode="numeric" maxlength="6" placeholder="かんたん設定コード（6桁）" style="flex:1">
@@ -1149,30 +1287,18 @@ async function saveCloudToken() {
   const v = document.getElementById('cloudToken').value.trim();
   if (!v) { alert('トークンを入力してください'); return; }
   localStorage.setItem(CLOUD_TOKEN_KEY, v);
-  try {
-    const res = await fetch(cloudApi(), { headers: { 'Authorization': 'Bearer ' + v, 'Accept': 'application/vnd.github.raw+json' }, cache: 'no-store' });
-    if (res.ok) {
-      const s = JSON.parse(await res.text());
-      if (s && Array.isArray(s.logs) && recordCount(s) > recordCount(store) &&
-          confirm(`クラウドに既存のバックアップ（記録${recordCount(s)}件）が見つかりました。この端末に復元しますか？\n\n（キャンセルすると、この端末のデータが今後のバックアップとして上書きされます）`)) {
-        store = migrate(s); save(); setCloudMeta({ last: todayISO(), ok: true }); render();
-        alert('復元完了。自動バックアップも有効になりました'); return;
-      }
-    } else if (res.status !== 404) { throw new Error('HTTP ' + res.status); }
-    const r = await cloudBackup(true);
-    alert(r.ok ? '設定完了。バックアップに成功しました' : 'バックアップ失敗: ' + (r.error || ''));
-    render();
-  } catch (e) {
-    alert('接続失敗: ' + (e && e.message || e) + '\nトークンの権限（app-backupsリポのContents: Read and write）を確認してください');
-    render();
-  }
+  // クラウドに既存のバックアップがあれば、この端末の記録とマージする（どちらの記録も消えない）
+  const r = await cloudBackup();
+  if (r.ok) alert(r.pulled ? '設定完了。クラウドの記録をこの端末に取り込みました（この端末の記録も残っています）' : '設定完了。同期に成功しました');
+  else alert('接続失敗: ' + (r.error || '') + '\nトークンの権限（app-backupsリポのContents: Read and write）を確認してください');
+  render();
 }
 function clearCloudToken() {
   if (!confirm('自動バックアップを停止しますか？（トークンを削除。クラウド上の既存バックアップは残ります）')) return;
   localStorage.removeItem(CLOUD_TOKEN_KEY); render();
 }
 function cloudBackupNow() {
-  cloudBackup(true).then(r => alert(r.ok ? 'バックアップ完了' : (r.skipped === 'no-token' ? 'トークンが未設定です' : 'バックアップ失敗: ' + (r.error || ''))));
+  cloudBackup(true).then(r => alert(r.ok ? 'バックアップ完了' + (r.pulled ? '（他の端末の記録も取り込みました）' : '') : (r.skipped === 'no-token' ? 'トークンが未設定です' : 'バックアップ失敗: ' + (r.error || ''))));
 }
 async function cloudRestore() {
   const token = localStorage.getItem(CLOUD_TOKEN_KEY);
@@ -1182,8 +1308,9 @@ async function cloudRestore() {
     if (!res.ok) throw new Error(res.status === 404 ? 'クラウドにバックアップがまだありません' : 'HTTP ' + res.status);
     const s = JSON.parse(await res.text());
     if (!s || !Array.isArray(s.logs)) throw new Error('形式が違います');
-    if (!confirm(`クラウドのバックアップ（記録${recordCount(s)}件）で現在のデータを置き換えます。よろしいですか？`)) return;
-    store = migrate(s); save(); render(); alert('復元完了');
+    if (!confirm(`クラウドのバックアップ（記録${recordCount(s)}件）で現在のデータを置き換えます。よろしいですか？\n\n※通常は自動同期で各端末の記録が合算されるため、この操作は不要です。`)) return;
+    const session = store.session;
+    store = migrate(s); store.session = session; save(); render(); alert('復元完了');
   } catch (e) { alert('復元失敗: ' + (e && e.message || e)); }
 }
 
@@ -1208,8 +1335,10 @@ if (typeof document !== 'undefined' && document.getElementById && document.getEl
   fitViewport();
   render();
   cloudBackup();
-  // アプリを閉じずに日をまたいで前面復帰したときもバックアップされるように
+  // 前面に戻ったとき（スマホで解いた分を、開きっぱなしのPCにも反映）・表示中は10分ごとに同期
   document.addEventListener('visibilitychange', () => { if (!document.hidden) cloudBackup(); });
+  const syncTick = setInterval(() => { if (!document.hidden) cloudBackup(); }, 10 * 60 * 1000);
+  if (syncTick && syncTick.unref) syncTick.unref();   // Node（テスト）でプロセスを生かし続けない
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
@@ -1227,7 +1356,7 @@ if (typeof module !== 'undefined' && module.exports) {
     startPractice, answerQuiz, nextQuiz, endPractice, setQMemo, pickExam, qSource, examLabel, dojoUrl, UNKNOWN, qTextHtml,
     masteryStats, masteryDonutHtml, viewPractice,
     setExamDate, setExamName, resetExam, resetProgress, daysUntilExam, daysBetween, todayISO, addDays,
-    exportJson, importData, wipeAll, cloudBackup, cloudSettingsHtml, decryptWithPin, applyPinToken, saveCloudToken, cloudRestore, recordCount,
+    exportJson, importData, wipeAll, cloudBackup, mergeStores, syncKey, normalize, deviceId, cloudSettingsHtml, decryptWithPin, applyPinToken, saveCloudToken, cloudRestore, recordCount,
     BANK, BANK_META, BANK_BY_ID, _ls: LS_KEY,
   };
 }

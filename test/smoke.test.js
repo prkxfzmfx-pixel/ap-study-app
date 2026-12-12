@@ -449,12 +449,20 @@ console.log('OK 図表画像つき問題のUI表示（img対応・実データ�
 }
 console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesImage）のUI表示・解答');
 
-// 17) クラウド自動バックアップ（家計簿と同一仕様: 1日1回・sha更新・スキップ・force）
+// 17) クラウド同期（起動・復帰・保存時・定期。端末間はマージ）
 (async () => {
-  const calls = [];
+  // GitHub contents API の簡易フェイク（sha付き・古いshaのPUTは409）
+  const cloud = { text: null, sha: null, n: 0, puts: 0, gets: [] };
+  const b64 = t => Buffer.from(t, 'utf8').toString('base64');
   global.fetch = async (url, opts = {}) => {
-    calls.push({ url, method: opts.method || 'GET', body: opts.body });
-    if (!opts.method) return { status: 200, ok: true, json: async () => ({ sha: 'abc' }) };
+    if (!opts.method) {
+      cloud.gets.push(opts.cache);
+      if (cloud.text === null) return { status: 404, ok: false, json: async () => ({}) };
+      return { status: 200, ok: true, json: async () => ({ sha: cloud.sha, content: b64(cloud.text) }) };
+    }
+    const body = JSON.parse(opts.body);
+    if (cloud.text !== null && body.sha !== cloud.sha) return { ok: false, status: 409, json: async () => ({}) };
+    cloud.text = Buffer.from(body.content, 'base64').toString('utf8'); cloud.sha = 's' + (++cloud.n); cloud.puts++;
     return { ok: true, status: 200, json: async () => ({}) };
   };
   delete lsData['apstudy.cloudToken']; delete lsData['apstudy.cloudMeta'];
@@ -462,34 +470,76 @@ console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesIma
   assert.strictEqual(r.skipped, 'no-token', 'トークン未設定はスキップ');
   lsData['apstudy.cloudToken'] = 'testtoken';
   r = await api.cloudBackup();
-  assert(r.ok, 'バックアップ成功');
-  assert.strictEqual(calls.length, 2, 'GET(sha取得)+PUT');
-  assert(calls[1].url.includes('app-backups/contents/apstudy.json'), 'アップロード先 apstudy.json');
-  assert(JSON.parse(calls[1].body).sha === 'abc', '既存ファイルのshaを指定');
-  assert(JSON.parse(lsData['apstudy.cloudMeta']).last, 'バックアップ日を記録');
+  assert(r.ok && r.pushed && cloud.puts === 1, 'クラウド未作成なら手元をアップロード');
   r = await api.cloudBackup();
-  assert.strictEqual(r.skipped, 'done-today', '同日2回目はスキップ');
+  assert(r.ok && !r.pushed && cloud.puts === 1, '同じ内容なら再アップロードしない（無駄なコミットを作らない）');
   r = await api.cloudBackup(true);
-  assert(r.ok, 'force指定は同日でも実行');
-  console.log('OK クラウド自動バックアップ（1日1回・sha更新・スキップ・force）');
+  assert(r.ok && cloud.puts === 2, '「今すぐバックアップ」(force)は同じ内容でもアップロード');
+  assert(JSON.parse(lsData['apstudy.cloudMeta']).lastAt, '最終同期時刻を記録');
+  assert(cloud.gets.every(c => c === 'no-store'), 'GETはcache:no-store（422対策）');
+  assert(api.cloudSettingsHtml().includes('10分ごと') && api.cloudSettingsHtml().includes('最終同期'), '設定画面に同期仕様と最終同期');
+  console.log('OK クラウド同期: 未作成→作成・差分なしはスキップ・force・no-store');
 
-  // 17b) 422リトライ: GETがキャッシュ等でshaを返さずPUTが422になったら、shaを取り直して1回だけ再試行
-  const calls2 = [];
-  let getCount = 0;
+  // 17b) 2端末シナリオ: 端末A（よく使う）と端末B（古い）が別々に解いても、両方の解答が残る
+  const qs = api.BANK.slice(0, 6).map(q => q.id);
+  const mk = (mastery, logs, extra) => Object.assign(api.defaultStore(), { mastery, logs }, extra || {});
+  // 旧データ（時刻なし）: A=4問, B=2問（qs[0]は両方にあり、Aは正解・Bは弱点）
+  const devA = mk({ [qs[0]]: { status: 'ok', correctStreak: 0 }, [qs[1]]: { status: 'ok', correctStreak: 0 }, [qs[2]]: { status: 'weak', correctStreak: 0 }, [qs[3]]: { status: 'ok', correctStreak: 0 } },
+    [{ id: 'la', date: '2026-12-01', part: 'am', total: 10, correct: 7, memo: '', source: 'practice' }]);
+  const devB = mk({ [qs[0]]: { status: 'weak', correctStreak: 0 }, [qs[4]]: { status: 'weak', correctStreak: 0 } },
+    [{ id: 'lb', date: '2026-07-20', part: 'am', total: 2, correct: 1, memo: '', source: 'practice' }]);
+  let m = api.mergeStores(devB, devA);
+  assert.strictEqual(Object.keys(m.mastery).length, 5, '旧データ同士のマージ: 両端末の問題を合算（4+2-重複1=5）');
+  assert.strictEqual(m.mastery[qs[0]].status, 'ok', '時刻なしの重複は記録件数の多い端末（よく使う端末）を優先');
+  assert.strictEqual(m.logs.length, 2, 'ログも両端末分を合算');
+  assert.strictEqual(api.syncKey(api.mergeStores(devA, devB)), api.syncKey(m), 'どちらの端末で先にマージしても同じ結果');
+  // 時刻つき: 新しい方を採用
+  const t0 = Date.now();
+  const x = mk({ [qs[0]]: { status: 'weak', correctStreak: 0, t: t0 + 10 } }, []);
+  const y = mk({ [qs[0]]: { status: 'ok', correctStreak: 0, t: t0 } }, []);
+  assert.strictEqual(api.mergeStores(y, x).mastery[qs[0]].status, 'weak', '同じ問題は更新時刻の新しい方');
+  // 削除の伝搬（削除後に更新されていないログは復活しない）
+  const del = mk({}, [], { deletedLogs: { la: t0 } });
+  assert.strictEqual(api.mergeStores(del, devA).logs.length, 0, '他端末で削除したログは復活しない');
+  // メモの更新・削除
+  const mA = mk({}, [], { qmemo: { [qs[0]]: '古いメモ' }, qmemoT: { [qs[0]]: t0 } });
+  const mB = mk({}, [], { qmemo: {}, qmemoT: { [qs[0]]: t0 + 5 } });
+  assert(!(qs[0] in api.mergeStores(mA, mB).qmemo), 'メモ削除も新しい方が伝わる');
+  // リセット・インポート等（epochが新しい側）は丸ごと置き換え、sessionは端末ごと
+  const rst = mk({}, devA.logs, { epoch: t0, session: null });
+  const old = Object.assign(api.defaultStore(), devB, { session: { mode: 'random', label: 'x', queue: [qs[0]], idx: 0, picked: null } });
+  m = api.mergeStores(old, rst);
+  assert(Object.keys(m.mastery).length === 0 && m.epoch === t0, 'リセット（新しいepoch）は他端末にも反映');
+  assert(m.session && m.session.queue[0] === qs[0], '中断セッションは端末ローカルのまま');
+  // 同期の実働: クラウド=端末Aの内容、この端末=端末B → 同期で両方の分が手元とクラウドに入る
+  cloud.text = JSON.stringify(devA); cloud.sha = 'sa';
+  api.store = api.normalize(JSON.parse(JSON.stringify(devB)));
+  r = await api.cloudBackup();
+  assert(r.ok && r.pulled && r.pushed, '同期: 取り込み＋アップロード');
+  assert.strictEqual(Object.keys(api.store.mastery).length, 5, '手元に他端末の分を取り込み');
+  assert.strictEqual(Object.keys(JSON.parse(cloud.text).mastery).length, 5, 'クラウドにも合算版');
+  assert(JSON.parse(lsData['apstudy.v1']).mastery[qs[1]], '取り込みはlocalStorageにも保存');
+  // 同時更新（409）: 取り直して再マージ→再試行
+  const realFetch = global.fetch; let first = true;
   global.fetch = async (url, opts = {}) => {
-    calls2.push({ url, method: opts.method || 'GET', body: opts.body, cache: opts.cache });
-    if (!opts.method) { getCount++; return { status: 200, ok: true, json: async () => (getCount === 1 ? {} : { sha: 'fresh' }) }; }
-    const b = JSON.parse(opts.body);
-    if (!b.sha) return { ok: false, status: 422, json: async () => ({}) };
-    return { ok: true, status: 200, json: async () => ({}) };
+    if (opts.method && first) { first = false; const c = JSON.parse(cloud.text); c.mastery[qs[5]] = { status: 'ok', correctStreak: 0, t: Date.now() }; cloud.text = JSON.stringify(c); cloud.sha = 'other'; }
+    return realFetch(url, opts);
   };
-  r = await api.cloudBackup(true);
-  assert(r.ok, '422後の再試行で成功');
-  const puts = calls2.filter(c => c.method === 'PUT');
-  assert.strictEqual(puts.length, 2, 'PUTは2回（初回422→再試行）');
-  assert.strictEqual(JSON.parse(puts[1].body).sha, 'fresh', '再試行は取り直したshaを指定');
-  assert(calls2.filter(c => c.method === 'GET').every(c => c.cache === 'no-store'), 'GETはcache:no-store');
-  console.log('OK バックアップ422リトライ（sha取り直し・no-store）');
+  api.applyResult(qs[2], true);
+  r = await api.cloudBackup();
+  global.fetch = realFetch;
+  assert(r.ok && r.pushed, '409（他端末と同時更新）は取り直して再試行で成功');
+  const fin = JSON.parse(cloud.text).mastery;
+  assert(fin[qs[5]] && fin[qs[2]].correctStreak === 1 && fin[qs[2]].t, '同時更新でも両端末の解答が残る');
+  // 演習ログは端末ごと（同じ日に両端末で解いても回数が合算される）
+  const before = api.store.logs.length;
+  api.recordPracticeAnswer('am', true);
+  const nl = api.store.logs[api.store.logs.length - 1];
+  assert(api.store.logs.length === before + 1 && nl.dev === api.deviceId() && nl.u, '演習ログに端末IDと更新時刻');
+  // 新フィールドの移行（旧データに無くても補完）
+  const mig = api.normalize({ version: 3, logs: [], mastery: {} });
+  assert(mig.qmemoT && mig.deletedLogs && mig.epoch === 0 && mig.settingsT === 0, '同期用フィールドを移行で補完');
+  console.log('OK 端末間マージ同期（合算・新しい方優先・削除/メモ伝搬・リセット伝搬・409再試行・端末別ログ・移行）');
 
   // 18) かんたん設定コード（6桁→トークン復号）の往復。実コード・実トークンは使わずテスト専用暗号文で検証
   const enc = new TextEncoder();
@@ -505,5 +555,5 @@ console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesIma
   assert(pinFailed, '誤ったコードは復号失敗（AES-GCM認証エラー）');
   console.log('OK かんたん設定コード（復号往復・誤コード検出）');
 
-  console.log('\n=== 全25項目 PASS ===');
+  console.log('\n=== 全26項目 PASS ===');
 })().catch(e => { console.error(e); process.exit(1); });
