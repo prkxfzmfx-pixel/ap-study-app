@@ -404,6 +404,53 @@ api.go('summary');
 assert(elements.main.innerHTML.includes('未回答なし') && /<button[^>]*disabled[^>]*>未回答なし/.test(elements.main.innerHTML), '未回答0はボタン非活性＋「未回答なし」表示');
 console.log('OK 年度別「未回答問題を実施」（未挑戦のみ出題・0件は非活性/非開始・中断再開）');
 
+// 15c) セット完了画面: 同じ回のセットを最後まで解いたら、その回全体の正解数・正答率を表示（中断→再開して完了した場合も）
+api.resetProgress();
+{
+  const qs = api.BANK.filter(q => q.year === 6 && q.term === 'aki');
+  // 既に3問解いてある（2問正解・1問弱点）状態から、未回答セットを開始
+  api.applyResult(qs[0].id, true); api.applyResult(qs[1].id, true); api.applyResult(qs[2].id, false);
+  api.startYearUnanswered(6, 'aki');
+  const n = api.state.practice.queue.length;
+  assert.strictEqual(n, qs.length - 3, '未回答のみ出題');
+  // 途中まで解いて中断→再開
+  const half = Math.floor(n / 2);
+  const answerOne = correct => {
+    const q = api.BANK_BY_ID[api.state.practice.queue[api.state.practice.idx]];
+    api.answerQuiz(correct ? q.answer : api.UNKNOWN); api.nextQuiz();
+  };
+  for (let i = 0; i < half; i++) answerOne(i % 2 === 0);
+  api.endPractice();
+  assert(api.validSession(), '中断後もセッションが残る');
+  api.resumeSession();
+  for (let i = half; i < n; i++) answerOne(i % 2 === 0);
+  const h = elements.main.innerHTML;
+  assert(h.includes('セット完了'), '完了画面');
+  assert(h.includes('令和6年秋 全体の成績'), 'その回全体の成績を表示');
+  const okSet = Math.ceil(n / 2);   // 偶数番目を正解にした
+  const pr = api.examProgress(6, 'aki');
+  assert.strictEqual(pr.attempted, qs.length, '最後まで解いて全問挑戦済み');
+  assert.strictEqual(pr.correct, 2 + okSet, '回全体の正解数＝以前の正解＋今回の正解');
+  const acc = api.accRate(pr.correct, pr.attempted);
+  assert(h.includes(`>${acc}<small>%</small>`), '回全体の正答率（正解÷挑戦済み）');
+  assert(h.includes(`>${pr.correct}<small>問</small>`) && h.includes(`>${pr.weak}<small>問</small>`), '回全体の正解・弱点数');
+  assert(h.includes(`今回のセット: <b>${n}問中 ${okSet}問正解</b>`), '中断・再開をまたいだ今回のセット成績');
+  assert(h.includes('pbar'), '進捗バー');
+  api.endPractice();
+  // 複数の回が混ざるランダム出題は回全体の成績を出さない
+  api.state.practice = { mode: 'random', label: 'ランダム出題', queue: [qs[0].id, api.BANK.find(q => !(q.year === 6 && q.term === 'aki')).id], idx: 2, picked: null, nOk: 1, nAns: 2 };
+  api.go('practice');
+  assert(elements.main.innerHTML.includes('セット完了') && !elements.main.innerHTML.includes('全体の成績'), '複数回混在は回全体の成績なし');
+  api.endPractice();
+  // 旧形式セッション（nOk/nAnsなし）を再開して完了: 回全体の成績は出す・セット成績は出さない
+  api.resetProgress();
+  api.store.session = { mode: 'year', label: '令和6年秋', queue: [qs[0].id], idx: 0, picked: null };
+  api.resumeSession(); answerOne(true);
+  assert(elements.main.innerHTML.includes('全体の成績') && !elements.main.innerHTML.includes('今回のセット'), '旧セッションは回全体の成績のみ');
+  api.endPractice();
+}
+console.log('OK セット完了画面（回全体の正解数・正答率・今回のセット成績・中断再開）');
+
 // 16) ホームから「直近の記録」を撤去（データ自体は保持・カレンダーでは表示）
 api.go('home');
 assert(!elements.main.innerHTML.includes('直近の記録'), 'ホームに直近の記録セクションなし');
@@ -555,5 +602,5 @@ console.log('OK 選択肢が図の問題（肢別choiceImages・合成choicesIma
   assert(pinFailed, '誤ったコードは復号失敗（AES-GCM認証エラー）');
   console.log('OK かんたん設定コード（復号往復・誤コード検出）');
 
-  console.log('\n=== 全26項目 PASS ===');
+  console.log('\n=== 全27項目 PASS ===');
 })().catch(e => { console.error(e); process.exit(1); });

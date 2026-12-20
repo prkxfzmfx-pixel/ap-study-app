@@ -160,6 +160,8 @@ nav button.active { color: var(--accent); font-weight: 600; }
 .statgrid .kpi { flex: 1; }
 /* 年度別タブの全体サマリ（5項目）。スマホ: 正答率を最上段に横長で大きく、その下に収録/挑戦済み/正解/弱点の4つ。
    PC幅（900px〜）: 5つとも幅を詰めて横一列（収録→挑戦済み→正解→弱点→正答率） */
+/* セット完了画面: 今回のセットの成績 */
+.setres { font-size: 15px; margin: 6px 0 14px; }
 .sumstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .sumstats .kpi { min-width: 0; padding: 12px 6px; }
 .sumstats .kpi.acc { grid-column: 1 / -1; order: -1; display: flex; align-items: center; justify-content: center; gap: 14px; }
@@ -755,7 +757,7 @@ function viewSummary() {
 function startYearReview(year, term) {
   const qs = shuffle(weakList().filter(q => q.year === year && q.term === term));
   if (!qs.length) { toast('この回に弱点はありません'); return; }
-  state.practice = { mode: 'review', label: examLabel(year, term) + ' 復習', queue: qs.map(q => q.id), idx: 0, picked: null };
+  state.practice = { mode: 'review', label: examLabel(year, term) + ' 復習', queue: qs.map(q => q.id), idx: 0, picked: null, nOk: 0, nAns: 0 };
   persistSession();
   go('practice');
 }
@@ -763,7 +765,7 @@ function startYearReview(year, term) {
 function startYearUnanswered(year, term) {
   const qs = shuffle(BANK.filter(q => q.year === year && q.term === term && !isAttempted(q.id)));
   if (!qs.length) { toast('この回に未回答の問題はありません'); return; }
-  state.practice = { mode: 'unanswered', label: examLabel(year, term) + ' 未回答', queue: qs.map(q => q.id), idx: 0, picked: null };
+  state.practice = { mode: 'unanswered', label: examLabel(year, term) + ' 未回答', queue: qs.map(q => q.id), idx: 0, picked: null, nOk: 0, nAns: 0 };
   persistSession();
   go('practice');
 }
@@ -855,7 +857,7 @@ function validSession() {
 }
 function persistSession() {
   const p = state.practice;
-  store.session = (p && p.idx < p.queue.length) ? { mode: p.mode, label: p.label, queue: p.queue, idx: p.idx, picked: p.picked } : null;
+  store.session = (p && p.idx < p.queue.length) ? { mode: p.mode, label: p.label, queue: p.queue, idx: p.idx, picked: p.picked, nOk: p.nOk, nAns: p.nAns } : null;
   save();
 }
 
@@ -907,24 +909,22 @@ function startPractice(mode) {
     label = examLabel(state.pickYear, state.pickTerm);
   } else { qs = shuffle(weakList()); label = '復習モード'; }
   if (!qs.length) { toast('対象の問題がありません'); return; }
-  state.practice = { mode, label, queue: qs.map(q => q.id), idx: 0, picked: null };
+  state.practice = { mode, label, queue: qs.map(q => q.id), idx: 0, picked: null, nOk: 0, nAns: 0 };
   persistSession();
   render();
 }
 function resumeSession() {
   if (!validSession()) { toast('再開できるセッションがありません'); render(); return; }
   const s = store.session;
-  state.practice = { mode: s.mode, label: s.label, queue: s.queue.slice(), idx: s.idx, picked: s.picked || null };
+  // nOk/nAns（このセットの正解数・解答数）は2026-12追加。旧セッションには無いので、その場合はセット成績を出さない（null）
+  const counted = typeof s.nAns === 'number';
+  state.practice = { mode: s.mode, label: s.label, queue: s.queue.slice(), idx: s.idx, picked: s.picked || null,
+    nOk: counted ? s.nOk : null, nAns: counted ? s.nAns : null };
   render();
 }
 function viewQuiz() {
   const p = state.practice;
-  if (p.idx >= p.queue.length) {
-    return `<h1>${esc(p.label)}</h1><div class="card review-card" style="text-align:center;padding:26px 16px">
-      <div style="font-size:24px;font-weight:800;margin-bottom:6px">🎉 セット完了！</div>
-      <div class="hint">結果は学習ログ・年度別サマリに反映されています。</div>
-      <button class="primary" style="width:100%;padding:13px;margin-top:16px" onclick="endPractice()">演習トップに戻る</button></div>`;
-  }
+  if (p.idx >= p.queue.length) return viewSetDone(p);
   const q = BANK_BY_ID[p.queue[p.idx]];
   const memo = store.qmemo[q.id] || '';
   const answered = p.picked != null;
@@ -977,6 +977,39 @@ function viewQuiz() {
     <div class="card qgrid"><div class="qleft">${meta}<div class="qtext">${qTextHtml(q.text)}</div>${(q.img && !/\[\[img:/.test(q.text || '')) ? `<img class="qimg" src="${esc(q.img)}" alt="図表" loading="lazy">` : ''}</div>
       <div class="qright">${choices}${after}</div></div>`;
 }
+// セット完了画面。出題がすべて同じ回なら、その回全体の成績（正解数・正答率など）を出す（中断→再開して完了した場合も同じ）
+function setExamOf(queue) {
+  const qs = queue.map(id => BANK_BY_ID[id]).filter(Boolean);
+  if (!qs.length) return null;
+  const { year, term } = qs[0];
+  return qs.every(q => q.year === year && q.term === term) ? { year, term } : null;
+}
+function viewSetDone(p) {
+  const ex = setExamOf(p.queue);
+  let examHtml = '';
+  if (ex) {
+    const pr = examProgress(ex.year, ex.term);
+    const acc = accRate(pr.correct, pr.attempted);
+    examHtml = `<h2 style="text-align:left">${esc(examLabel(ex.year, ex.term))} 全体の成績</h2>
+      <div class="sumstats">
+        <div class="kpi acc"><div class="v ${accCls(acc)}">${acc == null ? '—' : acc + '<small>%</small>'}</div><div class="l">正答率<br>（正解÷挑戦済み・目安60%）</div></div>
+        <div class="kpi"><div class="v" style="color:var(--good)">${pr.correct}<small>問</small></div><div class="l">正解</div></div>
+        <div class="kpi"><div class="v" style="color:var(--danger)">${pr.weak}<small>問</small></div><div class="l">弱点</div></div>
+        <div class="kpi"><div class="v">${pr.included - pr.attempted}<small>問</small></div><div class="l">未回答</div></div>
+        <div class="kpi"><div class="v">${pr.included}<small>問</small></div><div class="l">収録</div></div>
+      </div>
+      ${progressBarHtml(pr)}
+      <div class="hint" style="text-align:left">この回の収録${pr.included}問のうち、挑戦済み${pr.attempted}問の現在の状態です（弱点は連続2回正解で「正解」に戻ります）。</div>`;
+  }
+  const setLine = (typeof p.nAns === 'number' && p.nAns > 0)
+    ? `<div class="setres">今回のセット: <b>${p.nAns}問中 ${p.nOk}問正解</b>（${Math.round(p.nOk / p.nAns * 100)}%）</div>` : '';
+  return `<h1>${esc(p.label)}</h1><div class="card review-card" style="text-align:center;padding:22px 16px">
+      <div style="font-size:24px;font-weight:800;margin-bottom:6px">🎉 セット完了！</div>
+      ${setLine}
+      ${examHtml}
+      <div class="hint">結果は学習ログ・年度別サマリに反映されています。</div>
+      <button class="primary" style="width:100%;padding:13px;margin-top:16px" onclick="endPractice()">演習トップに戻る</button></div>`;
+}
 function answerQuiz(k) {
   const p = state.practice; if (!p || p.picked != null) return;
   const q = BANK_BY_ID[p.queue[p.idx]];
@@ -984,6 +1017,7 @@ function answerQuiz(k) {
   const ok = k === q.answer;   // 「わからない」(UNKNOWN)は正解と一致しない＝不正解
   applyResult(q.id, ok);
   recordPracticeAnswer(q.part, ok);
+  if (typeof p.nAns === 'number') { p.nAns++; if (ok) p.nOk++; }
   persistSession();
   render();
 }
